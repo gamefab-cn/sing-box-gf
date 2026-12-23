@@ -28,6 +28,30 @@ bash <(curl -Ls https://raw.githubusercontent.com/gamefab-cn/sing-box-gf/main/sb
 
 一键快捷命令现实域名分流：```printf '5\n2\n1\n后缀域名1 后缀域名2' | sb```
 
+协议管理快捷命令：
+
+```
+# 查看已启用协议
+sb protocol list
+
+# 删除指定协议
+sb protocol delete vless
+sb protocol delete vmess
+sb protocol delete hy2
+sb protocol delete tuic
+sb protocol delete anytls
+
+# 编辑指定协议的端口
+sb protocol edit vless port 8443
+sb protocol edit vmess --port=8443
+
+# 编辑UUID/密码、Vmess Path、Vless伪装域名
+sb protocol edit vless uuid 你的UUID
+sb protocol edit vmess path /你的路径
+sb protocol edit vless domain apple.com
+sb protocol edit hy2 password 你的密码
+```
+
 
 -----------------------------------------------------
 

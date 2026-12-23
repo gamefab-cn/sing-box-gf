@@ -3783,6 +3783,210 @@ sb
 fi
 }
 
+protocol_tag(){
+case "$1" in
+vless|vless-reality|vless-reality-vision) echo "vless-sb" ;;
+vmess|vmess-ws|vmess-ws-tls) echo "vmess-sb" ;;
+hy2|hysteria2|hysteria-2) echo "hy2-sb" ;;
+tuic|tuic5|tuic-v5) echo "tuic5-sb" ;;
+an|anytls) echo "anytls-sb" ;;
+*) return 1 ;;
+esac
+}
+
+protocol_name(){
+case "$1" in
+vless-sb) echo "vless-reality" ;;
+vmess-sb) echo "vmess-ws" ;;
+hy2-sb) echo "hysteria2" ;;
+tuic5-sb) echo "tuic5" ;;
+anytls-sb) echo "anytls" ;;
+esac
+}
+
+protocol_config_update(){
+local file="$1" jq_filter="$2" tag="${3:-}" value="${4:-}" tmp
+[[ -f "$file" ]] || return 0
+tmp="${file}.tmp.$$"
+if sed 's://.*::g' "$file" | jq --arg tag "$tag" --arg value "$value" "$jq_filter" >/dev/null 2>&1; then
+  sed 's://.*::g' "$file" | jq --arg tag "$tag" --arg value "$value" "$jq_filter" > "$tmp" && mv -f "$tmp" "$file"
+else
+  rm -f "$tmp"
+  red "协议配置格式无效：$file"
+  return 1
+fi
+}
+
+protocol_sync_config(){
+local filter="$1" tag="${2:-}" value="${3:-}" file
+for file in $sbfiles; do
+  if ! protocol_config_update "$file" "$filter" "$tag" "$value"; then
+    return 1
+  fi
+done
+[[ -f /etc/s-box/sb.json ]] || return 1
+}
+
+protocol_delete(){
+local protocol="$1" tag name filter
+tag=$(protocol_tag "$protocol") || { red "未知协议：$protocol"; return 1; }
+name=$(protocol_name "$tag")
+sbactive
+if ! sed 's://.*::g' /etc/s-box/sb.json | jq -e --arg tag "$tag" '.inbounds[]? | select(.tag == $tag)' >/dev/null 2>&1; then
+  red "协议未启用或不存在：$name"
+  return 1
+fi
+filter='(.inbounds |= map(select(.tag != $tag)))'
+protocol_sync_config "$filter" "$tag" || return 1
+restartsb
+sbshare >/dev/null 2>&1
+green "已删除协议：$name"
+}
+
+protocol_edit(){
+local protocol="$1" field="$2" value="$3" tag filter
+tag=$(protocol_tag "$protocol") || { red "未知协议：$protocol"; return 1; }
+sbactive
+if ! sed 's://.*::g' /etc/s-box/sb.json | jq -e --arg tag "$tag" '.inbounds[]? | select(.tag == $tag)' >/dev/null 2>&1; then
+  red "协议未启用或不存在：$protocol"
+  return 1
+fi
+case "$field" in
+port)
+  [[ "$value" =~ ^[1-9][0-9]*$ ]] && [[ "$value" -ge 1 && "$value" -le 65535 ]] || { red "端口必须是1-65535之间的数字"; return 1; }
+  filter='(.inbounds |= map(if .tag == $tag then .listen_port = ($value | tonumber) else . end))'
+  ;;
+uuid|password)
+  [[ -n "$value" ]] || { red "UUID/密码不能为空"; return 1; }
+  case "$tag" in
+  vless-sb|vmess-sb)
+    filter='(.inbounds |= map(if .tag == $tag then (.users[0].uuid = $value) else . end))'
+    ;;
+  tuic5-sb)
+    filter='(.inbounds |= map(if .tag == $tag then (.users[0].uuid = $value | .users[0].password = $value) else . end))'
+    ;;
+  hy2-sb|anytls-sb)
+    filter='(.inbounds |= map(if .tag == $tag then (.users[0].password = $value) else . end))'
+    ;;
+  esac
+  ;;
+path)
+  [[ "$tag" = "vmess-sb" ]] || { red "仅Vmess-ws协议支持修改path"; return 1; }
+  [[ -n "$value" ]] || { red "path不能为空"; return 1; }
+  filter='(.inbounds |= map(if .tag == $tag then (.transport.path = $value) else . end))'
+  ;;
+domain|sni)
+  [[ "$tag" = "vless-sb" ]] || { red "仅Vless-reality协议支持修改伪装域名"; return 1; }
+  [[ -n "$value" ]] || { red "伪装域名不能为空"; return 1; }
+  filter='(.inbounds |= map(if .tag == $tag then (.tls.server_name = $value | .tls.reality.handshake.server = $value) else . end))'
+  ;;
+*)
+  red "支持的编辑字段：port、uuid、password、path、domain"
+  return 1
+  ;;
+esac
+protocol_sync_config "$filter" "$tag" "$value" || return 1
+restartsb
+sbshare >/dev/null 2>&1
+green "已编辑协议：$(protocol_name "$tag") $field=$value"
+}
+
+protocol_list(){
+if [[ -f /etc/s-box/sb.json ]] && command -v jq >/dev/null 2>&1; then
+  sed 's://.*::g' /etc/s-box/sb.json | jq -r '.inbounds[]? | select(.tag != null) | [.tag,.type,(.listen_port // "")] | @tsv'
+else
+  red "未安装Sing-box或缺少jq"
+fi
+}
+
+protocol_cli(){
+local action="${1:-}" protocol field value
+if [[ "$action" = "protocol" ]]; then
+  shift
+  action="${1:-}"
+fi
+case "$action" in
+list|ls)
+  protocol_list
+  ;;
+delete|rm)
+  protocol="${2:-}"
+  [[ -n "$protocol" ]] || { red "用法：sb protocol delete <协议名>"; return 1; }
+  protocol_delete "$protocol"
+  ;;
+edit|set)
+  protocol="${2:-}"
+  field="${3:-}"
+  value="${4:-}"
+  if [[ -z "$protocol" || -z "$field" ]]; then
+    red "用法：sb protocol edit <协议名> <字段> <值>"
+    return 1
+  fi
+  if [[ "$field" == --*=* ]]; then
+    value="${field#*=}"
+    field="${field%%=*}"
+    field="${field#--}"
+  elif [[ "$field" == --* ]]; then
+    field="${field#--}"
+  fi
+  protocol_edit "$protocol" "$field" "$value"
+  ;;
+*)
+  red "用法：sb protocol {list|delete|edit}"
+  return 1
+  ;;
+esac
+}
+
+protocol_manage(){
+sbactive
+local action protocol tag menu old
+echo
+green "协议管理"
+yellow "1：删除指定协议"
+yellow "2：编辑指定协议"
+yellow "3：查看当前协议"
+yellow "0：返回上层"
+readp "请选择【0-3】：" action
+case "$action" in
+1)
+  green "可删除协议：1 vless-reality  2 vmess-ws  3 hysteria2  4 tuic5  5 anytls  0 返回"
+  readp "请选择协议：" menu
+  case "$menu" in 1) protocol="vless";; 2) protocol="vmess";; 3) protocol="hy2";; 4) protocol="tuic";; 5) protocol="anytls";; *) protocol_manage; return;; esac
+  readp "确认删除 $protocol 协议？输入yes确认：" menu
+  [[ "$menu" = "yes" ]] && protocol_delete "$protocol" || green "已取消删除"
+  ;;
+2)
+  green "可编辑协议：1 vless-reality  2 vmess-ws  3 hysteria2  4 tuic5  5 anytls  0 返回"
+  readp "请选择协议：" menu
+  case "$menu" in 1) protocol="vless";; 2) protocol="vmess";; 3) protocol="hy2";; 4) protocol="tuic";; 5) protocol="anytls";; *) protocol_manage; return;; esac
+  tag=$(protocol_tag "$protocol")
+  old=$(sed 's://.*::g' /etc/s-box/sb.json | jq -r --arg tag "$tag" '.inbounds[]? | select(.tag == $tag) | .listen_port')
+  yellow "1：端口 (当前: ${old:-未启用})"
+  [[ "$protocol" = "vless" ]] && yellow "2：UUID  3：Reality伪装域名"
+  [[ "$protocol" = "vmess" ]] && yellow "2：UUID  3：Path路径"
+  [[ "$protocol" = "hy2" || "$protocol" = "tuic" || "$protocol" = "anytls" ]] && yellow "2：UUID/密码"
+  yellow "0：返回"
+  readp "请选择编辑字段：" menu
+  case "$menu" in
+  1) readp "输入新端口：" value; protocol_edit "$protocol" port "$value";;
+  2)
+    if [[ "$protocol" = "vmess" || "$protocol" = "vless" || "$protocol" = "tuic" ]]; then readp "输入新UUID：" value; else readp "输入新密码：" value; fi
+    protocol_edit "$protocol" uuid "$value"
+    ;;
+  3)
+    if [[ "$protocol" = "vless" ]]; then readp "输入Reality伪装域名：" value; protocol_edit "$protocol" domain "$value"; else readp "输入Vmess Path：" value; protocol_edit "$protocol" path "$value"; fi
+    ;;
+  *) protocol_manage;;
+  esac
+  ;;
+3)
+  protocol_list
+  ;;
+*) sb;;
+esac
+}
+
 restartsb(){
 if command -v apk >/dev/null 2>&1; then
 rc-service sing-box restart
@@ -4309,6 +4513,15 @@ blue "ArgoSBX项目地址：https://github.com/yonggekkk/argosbx"
 echo
 }
 
+if [[ $# -gt 0 ]]; then
+case "$1" in
+protocol|delete|edit|list)
+  protocol_cli "$@"
+  exit $?
+  ;;
+esac
+fi
+
 clear
 white "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~" 
 echo -e "${bblue} ░██     ░██      ░██ ██ ██         ░█${plain}█   ░██     ░██   ░██     ░█${red}█   ░██${plain}  "
@@ -4344,6 +4557,7 @@ green "14. 添加 WARP-plus-Socks5 代理模式 【本地Warp/多地区Psiphon-V
 green "15. 更换IP刷新本地IP、调整IPV4/IPV6配置输出"
 white "----------------------------------------------------------------------------------"
 green "16. Sing-box-yg脚本使用说明书"
+green "17. 协议管理 【删除/编辑指定协议】"
 white "----------------------------------------------------------------------------------"
 green " 0. 退出脚本"
 red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
@@ -4456,7 +4670,7 @@ showprotocol
 fi
 red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 echo
-readp "请输入数字【0-16】:" Input
+readp "请输入数字【0-17】:" Input
 case "$Input" in  
  1 ) instsllsingbox;;
  2 ) unins;;
@@ -4474,5 +4688,6 @@ case "$Input" in
 14 ) inssbwpph;;
 15 ) rm -rf /etc/s-box/cfvmadd_local.txt && wgcfgo && sbshare;;
 16 ) sbsm;;
+17 ) protocol_manage;;
  * ) exit 
 esac
