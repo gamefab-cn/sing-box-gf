@@ -1,8 +1,8 @@
-### 一、Sing-box-yg精装桶一键五协议共存脚本（VPS专用）
+### 一、Sing-box精装桶一键五协议共存脚本（VPS专用）
 
 ### 注：本项目分享订阅节点都为本地化生成，不使用节点转换、订阅器等第三方外链引用，无需担心节点订阅被外链作者查看
 
-### 一、Sing-box-yg精装桶小白专享一键五协议共存脚本（VPS专用）
+### 一、Sing-box精装桶小白专享一键五协议共存脚本（VPS专用）
 
 * 支持人气最高的五大协议：Vless-reality-vision、Vmess-ws(tls)/Argo、Hysteria-2、Tuic-v5、Anytls
 
